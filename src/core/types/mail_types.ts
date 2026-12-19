@@ -17,7 +17,9 @@ interface SingleDKIMKeyOptions extends OptionalOptions {
   privateKey: string | { key: string; passphrase: string }; /** is the private key for the selector in PEM format */
 }
 export type MailResponse = SMTPTransport.SentMessageInfo
-export type MailServiceOptions = {auth: { user: string; pass: string }, mailSender: string, dkim?: SingleDKIMKeyOptions, sqlService: ZSQLService, hashSalt?: string, dirTemplate?: string, baseInject?: { logoSrc?: string, baseUrl?: string, title: string, content: string } }
+/** Own SMTP server. Without it mails are relayed through Gmail with `auth`. `secure: true` is implicit TLS (usually port 465); otherwise STARTTLS is used. `auth` defaults to the service-level `auth`. */
+export type MailSmtpOptions = { host: string, port?: number, secure?: boolean, auth?: { user: string; pass: string } }
+export type MailServiceOptions = {auth: { user: string; pass: string }, smtp?: MailSmtpOptions, mailSender: string, dkim?: SingleDKIMKeyOptions, sqlService: ZSQLService, hashSalt?: string, dirTemplate?: string, baseInject?: { logoSrc?: string, baseUrl?: string, title: string, content: string } }
 /** Optional label stored with the mail log entry; never sent to the transport. */
 export type MailLogMeta = { category?: string, contextType?: string, contextId?: string | number }
 export type MailOptionsBase = {recipient: string, subject: string, from?: string, replyTo?: string | string[], cc?: string | string[], priority?: "high" | "normal" | "low", dkim?: SingleDKIMKeyOptions, attachments?: MailAttachment[], meta?: MailLogMeta}

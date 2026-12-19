@@ -93,3 +93,20 @@ test('does not pass meta to the transport', async () => {
   await createMailer().send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!', meta: { category: 'x' } })
   expect(sendMail.mock.calls[0][0]).not.toHaveProperty('meta')
 })
+
+test('relays through Gmail when no smtp option is given', async () => {
+  await createMailer().send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!' })
+  expect((nodemailer.createTransport as jest.Mock).mock.calls[0][0]).toEqual({ service: 'gmail', auth: { user: 'sender@example.test', pass: 'synthetic-password' } })
+})
+
+test('uses the own SMTP server with STARTTLS defaults and the service auth', async () => {
+  const mailer = new ZMailService({ mailSender: 'info@example.test', auth: { user: 'sender@example.test', pass: 'synthetic-password' }, smtp: { host: 'smtp.example.test' }, sqlService: { exec, query } as any })
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!' })
+  expect((nodemailer.createTransport as jest.Mock).mock.calls[0][0]).toEqual({ host: 'smtp.example.test', port: 587, secure: false, auth: { user: 'sender@example.test', pass: 'synthetic-password' } })
+})
+
+test('uses implicit TLS on 465 and smtp.auth when secure is set', async () => {
+  const mailer = new ZMailService({ mailSender: 'info@example.test', auth: { user: 'a@example.test', pass: 'x' }, smtp: { host: 'smtp.example.test', secure: true, auth: { user: 'b@example.test', pass: 'y' } }, sqlService: { exec, query } as any })
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!' })
+  expect((nodemailer.createTransport as jest.Mock).mock.calls[0][0]).toEqual({ host: 'smtp.example.test', port: 465, secure: true, auth: { user: 'b@example.test', pass: 'y' } })
+})

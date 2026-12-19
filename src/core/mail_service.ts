@@ -154,10 +154,10 @@ export class ZMailService {
 
     let data: MailResponse
     try {
-      const mailTransporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: this.opt.auth,
-      })
+      const smtp = this.opt.smtp
+      const mailTransporter = nodemailer.createTransport(smtp
+        ? { host: smtp.host, port: smtp.port ?? (smtp.secure ? 465 : 587), secure: smtp.secure ?? false, auth: smtp.auth ?? this.opt.auth }
+        : { service: 'gmail', auth: this.opt.auth })
       data = await new Promise<MailResponse>((resolve, reject) => {
         mailTransporter.sendMail(mailDetails, function (err: any, data: MailResponse) {
           return err ? reject(err) : resolve(data)

@@ -7,6 +7,7 @@
 - Optional `meta` (`category`, `contextType`, `contextId`) on mail options links a log row to e.g. an invoice; it is not passed to the transport.
 - `ZMailService.ensureLogTable()` creates the table and `ZMailService.listLog()` returns a filtered, paginated page. `ZMailLogOrm` and the `ZMailLog*` types are exported.
 - `InvoiceService.sendInvoiceEmail` tags its mails with the invoice id.
+- Optional `smtp` (`host`, `port`, `secure`, `auth`) on `ZMailService` sends mail through an own SMTP server instead of Gmail. Without it the behaviour is unchanged. `MailSmtpOptions` is exported.
 - Delivery means accepted by the SMTP server; later bounces are not tracked.
 
 ---
