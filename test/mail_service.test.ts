@@ -174,3 +174,17 @@ test('sendAdvanced does not re-scan injected values for placeholders', async () 
   await mailer.sendAdvanced({ recipient: 'recipient@example.test', subject: 'Unit Test', template: 'x.html', inject: { title: 'Titel :content', content: 'Gebruik :content en :title' } })
   expect(sendMail.mock.calls[0][0].html).toBe('<h1>Titel :content</h1><p>Gebruik :content en :title</p>')
 })
+
+test('uses the login of smtp.accounts when the From address matches, otherwise the default login', async () => {
+  const mailer = new ZMailService({
+    mailSender: 'noreply@example.test',
+    auth: { user: 'noreply@example.test', pass: 'pass-a' },
+    smtp: { host: 'smtp.example.test', accounts: { 'info@example.test': { user: 'info@example.test', pass: 'pass-b' } } },
+    sqlService: { exec, query } as any,
+  })
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!', from: 'Bedrijf <Info@Example.test>' })
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!', from: 'noreply@example.test' })
+  const calls = (nodemailer.createTransport as jest.Mock).mock.calls
+  expect(calls[0][0].auth).toEqual({ user: 'info@example.test', pass: 'pass-b' })
+  expect(calls[1][0].auth).toEqual({ user: 'noreply@example.test', pass: 'pass-a' })
+})

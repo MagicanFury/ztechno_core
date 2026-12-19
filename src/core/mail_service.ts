@@ -17,6 +17,11 @@ const addressList = (value: unknown): string | null => {
   const list = (Array.isArray(value) ? value : [value]).map(item => typeof item === 'string' ? item : (item as any)?.address ?? '').filter(Boolean)
   return list.length ? list.join(', ') : null
 }
+/** The bare, lower-cased address of a From value such as `Name <a@b.nl>` or `a@b.nl`. */
+const fromAddress = (from: unknown): string => {
+  const str = typeof from === 'string' ? from : (from as any)?.address ?? ''
+  return (/<([^<>]+)>/.exec(str)?.[1] ?? str).trim().toLowerCase()
+}
 
 export class ZMailService {
 
@@ -157,8 +162,10 @@ export class ZMailService {
     let data: MailResponse
     try {
       const smtp = this.opt.smtp
+      // A From address with its own login in `smtp.accounts` uses that login; everything else uses `smtp.auth` or the service-level `auth`.
+      const smtpAuth = smtp?.accounts?.[fromAddress(mailDetails.from)] ?? smtp?.auth ?? this.opt.auth
       const mailTransporter = nodemailer.createTransport(smtp
-        ? { host: smtp.host, port: smtp.port ?? (smtp.secure ? 465 : 587), secure: smtp.secure ?? false, auth: smtp.auth ?? this.opt.auth }
+        ? { host: smtp.host, port: smtp.port ?? (smtp.secure ? 465 : 587), secure: smtp.secure ?? false, auth: smtpAuth }
         : { service: 'gmail', auth: this.opt.auth })
       data = await new Promise<MailResponse>((resolve, reject) => {
         mailTransporter.sendMail(mailDetails, function (err: any, data: MailResponse) {

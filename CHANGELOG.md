@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- Optional `smtp.accounts` (From address -> `{ user, pass }`) lets `ZMailService` log in with a different SMTP mailbox per sender address, for servers that only accept a sender matching the login. Other senders keep using `smtp.auth` or `auth`.
+
+---
+
+## [0.0.159 - 0.0.160] - 2026-12-19
+
+### Added
 - `ZMailService` now logs every mail in a new `email_log` table: `sent`, `failed` (transport error or all recipients rejected, including the SMTP error) or `skipped_blacklisted`. Only recipient, subject and delivery details are stored, never the body. Logging failures never affect sending.
 - Optional `meta` (`category`, `contextType`, `contextId`) on mail options links a log row to e.g. an invoice; it is not passed to the transport.
 - `ZMailService.ensureLogTable()` creates the table and `ZMailService.listLog()` returns a filtered, paginated page. `ZMailLogOrm` and the `ZMailLog*` types are exported.
