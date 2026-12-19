@@ -2,7 +2,10 @@
 
 ## [Unreleased]
 
-### Added
+### Fixed
+- `InvoicesOrm.create` serializes object `metadata` to JSON. Creating a credit note with a reason failed with `Unknown column 'credit_note_reason'` because the object was expanded into `key = value` pairs.
+
+### Added (0.0.164)
 - Credit notes. `mollie_invoices` gets `document_type` (`'invoice'` | `'credit_note'`, default `'invoice'`) and `credited_invoice_id` (added by `InvoiceService.autoInit`). A credit note is a normal invoice row in the same number sequence with negative line quantities (negative `amount_due`) that points to the invoice it credits.
 - `InvoiceService.createCreditNote(originalId, { items?, description?, note? })` creates a draft credit note for an issued, non-archived invoice. Without `items` all service lines are credited; subsidy lines are never credited, VAT rates must occur on the original, and the total can never exceed what is still creditable (`getCreditableAmount`, `listCreditNotes`). The original keeps its status. The credit note copies the customer snapshot of the original.
 - `InvoiceService.settleCreditNote(id, { method, paid_at?, reference?, note? })` records a manual refund (negative manual payment, status `paid`). Refunds through Mollie are not supported.

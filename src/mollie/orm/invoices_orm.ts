@@ -51,6 +51,8 @@ export class InvoicesOrm extends ZOrm {
         times_sent: invoice.times_sent ?? 0,
         document_type: invoice.document_type ?? 'invoice',
         credited_invoice_id: invoice.credited_invoice_id ?? null,
+        // The JSON column needs a string; an object would be expanded into `key = value` pairs by the SQL layer.
+        metadata: invoice.metadata == null || typeof invoice.metadata === 'string' ? invoice.metadata ?? null : JSON.stringify(invoice.metadata),
       })
     return res
   }
