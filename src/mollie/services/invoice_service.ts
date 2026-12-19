@@ -15,7 +15,7 @@ import { ZMailService } from "../../core/mail_service"
 import { MollieService } from "./mollie_service"
 import { ZSQLService } from "../../core/sql_service"
 import { parseSubscriptionInterval, addSubscriptionInterval, formatDateOnly } from "../util/subscription_utils"
-import { ZInvoice, CreateInvoiceInput, ZInvoiceItem, ZInvoicePayment, CreateInvoiceOverrides, ZInvoiceStatus, ZIssuedPayToken, ZPayResolveResult, ZSubscription, ZInvoiceItemTemplate, MarkInvoicePaidInput, UnmarkInvoicePaidInput } from "../types/mollie_types"
+import { ZInvoice, CreateInvoiceInput, ZInvoiceItem, ZInvoicePayment, CreateInvoiceOverrides, ZInvoiceStatus, ZIssuedPayToken, ZPayResolveResult, ZSubscription, ZInvoiceItemTemplate, MarkInvoicePaidInput, UnmarkInvoicePaidInput, ZCustomer, ZInvoiceCustomerSnapshot } from "../types/mollie_types"
 import { formatDatetime, toDatetime, toDatetimeFromDateOnly } from "../../core/orm/orm"
 
 export class InvoiceService {
@@ -72,6 +72,18 @@ export class InvoiceService {
     await this.ensureSubsidyItemTypeSchema()
     await this.ensureSentCountSchema()
     await this.ensureArchivedAtSchema()
+    await this.ensureCustomerSnapshotSchema()
+  }
+
+  private async ensureCustomerSnapshotSchema() {
+    const table = this.invoicesOrm.alias
+    const rows = await this.opt.sqlService.exec<any>({
+      query: `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=:schema AND TABLE_NAME=:tableName AND COLUMN_NAME='customer_snapshot' LIMIT 1`,
+      params: { schema: this.opt.sqlService.database, tableName: table }
+    })
+    if (!rows?.[0]) {
+      await this.opt.sqlService.query(`ALTER TABLE \`${table}\` ADD COLUMN customer_snapshot JSON NULL AFTER archived_at`)
+    }
   }
 
   private async ensurePayTokenSchema() {
@@ -369,11 +381,55 @@ export class InvoiceService {
       throw new Error(`Invoice ${invoiceId} not found`)
     }
     const items = await this.itemsOrm.findByInvoice(invoiceId)
-    const customer = await this.opt.customerService.findById(invoice.customer_id)
-    if (!customer) {
+    const liveCustomer = await this.opt.customerService.findById(invoice.customer_id)
+    if (!liveCustomer) {
       throw new Error(`Customer ${invoice.customer_id} not found`)
     }
-    return { invoice, items, customer }
+    // Drafts follow the live customer. Once an invoice has left draft (sent, paid, ...), its customer details are frozen.
+    let snapshot = InvoiceService.parseCustomerSnapshot(invoice.customer_snapshot)
+    if (!snapshot && ((invoice.times_sent ?? 0) > 0 || invoice.status !== 'draft')) {
+      snapshot = await this.freezeCustomerSnapshot(invoiceId, liveCustomer)
+    }
+    // Only the printed billing details come from the snapshot; contact details (e-mail, phone) and ids stay live.
+    const customer: ZCustomer = snapshot ? { ...liveCustomer, ...snapshot } : liveCustomer
+    return { invoice, items, customer, liveCustomer }
+  }
+
+  private static parseCustomerSnapshot(raw: ZInvoice['customer_snapshot']): ZInvoiceCustomerSnapshot | undefined {
+    if (!raw) return undefined
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+      return parsed && typeof parsed === 'object' ? parsed as ZInvoiceCustomerSnapshot : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Freezes the customer details printed on the invoice (name, company, VAT number, address) at their current values.
+   * Does nothing when a snapshot already exists. Returns the snapshot that is in effect afterwards.
+   */
+  public async freezeCustomerSnapshot(invoiceId: number, customer?: ZCustomer): Promise<ZInvoiceCustomerSnapshot | undefined> {
+    const invoice = await this.invoicesOrm.findById(invoiceId)
+    if (!invoice) throw new Error(`Invoice ${invoiceId} not found`)
+    const existing = InvoiceService.parseCustomerSnapshot(invoice.customer_snapshot)
+    if (existing) return existing
+    const live = customer ?? await this.opt.customerService.findById(invoice.customer_id)
+    if (!live) throw new Error(`Customer ${invoice.customer_id} not found`)
+    const snapshot: ZInvoiceCustomerSnapshot = {
+      name: live.name,
+      company: live.company ?? null,
+      btw_nummer: live.btw_nummer ?? null,
+      address_line1: live.address_line1 ?? null,
+      address_line2: live.address_line2 ?? null,
+      postal_code: live.postal_code ?? null,
+      city: live.city ?? null,
+      country: live.country ?? null,
+    }
+    if (await this.invoicesOrm.setCustomerSnapshotIfEmpty(invoiceId, snapshot)) return snapshot
+    // Lost a race with a concurrent freeze: use the stored one.
+    const stored = await this.invoicesOrm.findById(invoiceId)
+    return InvoiceService.parseCustomerSnapshot(stored?.customer_snapshot) ?? snapshot
   }
 
   private calcTotals(items: CreateInvoiceInput['items']) {
@@ -1183,7 +1239,10 @@ export class InvoiceService {
   }
 
   public async sendInvoiceEmail(invoiceId: number, recipient?: string, opt?: { mode?: 'invoice'|'receipt', ccOwner?: boolean }) {
-    const { invoice, customer } = await this.getInvoiceBundle(invoiceId)
+    // Sending makes the invoice final: freeze the customer details before the PDF is rendered.
+    await this.freezeCustomerSnapshot(invoiceId)
+    const { invoice, liveCustomer } = await this.getInvoiceBundle(invoiceId)
+    const customer = liveCustomer
     const mode = opt?.mode ?? 'invoice'
     const isReceipt = mode === 'receipt'
     const pay = isReceipt ? null : await this.ensurePayLink(invoiceId)

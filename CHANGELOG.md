@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- Invoices freeze the customer details they print (name, company, VAT number, address) in a new `mollie_invoices.customer_snapshot` column (added by `InvoiceService.autoInit`). The snapshot is taken when the invoice is first sent, or the first time a non-draft invoice without one is rendered, so later edits to the customer no longer change existing invoices; drafts keep following the live customer. E-mail, phone and ids stay live. `InvoiceService.freezeCustomerSnapshot` and the `ZInvoiceCustomerSnapshot` type are exported. Existing sent/paid invoices are frozen at their next render, with the customer details of that moment.
+
+---
+
+## [0.0.161 - 0.0.162] - 2026-12-19
+
+### Added
 - Optional `smtp.accounts` (From address -> `{ user, pass }`) lets `ZMailService` log in with a different SMTP mailbox per sender address, for servers that only accept a sender matching the login. Other senders keep using `smtp.auth` or `auth`.
 
 ### Fixed

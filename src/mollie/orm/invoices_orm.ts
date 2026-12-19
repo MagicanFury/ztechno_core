@@ -1,6 +1,6 @@
 import { ZOrm } from "../../core/orm/orm"
 import { ZSQLService } from "../../core/sql_service"
-import { ZInvoice, ZInvoiceStatus, ZAuditContext } from "../types/mollie_types"
+import { ZInvoice, ZInvoiceStatus, ZAuditContext, ZInvoiceCustomerSnapshot } from "../types/mollie_types"
 import { InvoiceStatusLogOrm } from "./invoice_status_log_orm"
 
 export class InvoicesOrm extends ZOrm {
@@ -199,6 +199,16 @@ export class InvoicesOrm extends ZOrm {
     `, { id })
   }
 
+  /** Stores the customer snapshot only if none is set yet. Returns whether this call stored it. */
+  public async setCustomerSnapshotIfEmpty(id: number, snapshot: ZInvoiceCustomerSnapshot): Promise<boolean> {
+    const res: any = await this.sqlService.query(/*SQL*/`
+      UPDATE \`${this.alias}\`
+      SET customer_snapshot=:snapshot, updated_at=NOW()
+      WHERE id=:id AND customer_snapshot IS NULL
+    `, { id, snapshot: JSON.stringify(snapshot) })
+    return (res?.affectedRows ?? 0) > 0
+  }
+
   public async setArchivedAt(id: number) {
     await this.sqlService.query(/*SQL*/`
       UPDATE \`${this.alias}\`
@@ -273,6 +283,7 @@ export class InvoicesOrm extends ZOrm {
         checkout_url VARCHAR(512),
         times_sent INT NOT NULL DEFAULT 0,
         archived_at DATETIME NULL,
+        customer_snapshot JSON NULL,
         metadata JSON NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

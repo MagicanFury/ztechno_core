@@ -64,6 +64,9 @@ export type CreateInvoiceOverrides = {
   checkout_url?: string|null
 }
 
+/** Customer details printed on an invoice, frozen when the invoice is first sent so later customer edits don't alter it. */
+export type ZInvoiceCustomerSnapshot = Pick<ZCustomer, 'name'|'company'|'btw_nummer'|'address_line1'|'address_line2'|'postal_code'|'city'|'country'>
+
 export type ZInvoice = {
   id?: number
   invoice_number: string
@@ -89,6 +92,8 @@ export type ZInvoice = {
   checkout_url?: string|null
   times_sent?: number
   archived_at?: string|null
+  /** Set once the invoice is sent (or no longer a draft); `null` means the live customer is used. */
+  customer_snapshot?: ZInvoiceCustomerSnapshot|string|null
   metadata?: any
   created_at?: string|Date
   updated_at?: string|Date
