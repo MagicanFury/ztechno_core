@@ -5,6 +5,7 @@ import path from 'path'
 import { MailOptions, MailOptionsHtml, MailOptionsText, MailResponse, MailServiceOptions, ZMailBlacklist, ZMailLogCreate, ZMailLogPage, ZMailLogSearch, ZMailSendOptAll, ZMailSendOptTemplate } from "./types/mail_types"
 import { ZMailBlacklistOrm } from './orm/mail_blacklist_orm'
 import { ZMailLogOrm } from './orm/mail_log_orm'
+import { escapeHtmlText, htmlToPlainText, previewText } from './mail_text'
 
 const clip = (value: unknown, max: number): string | null => {
   if (value === undefined || value === null || value === '') return null
@@ -145,8 +146,9 @@ export class ZMailService {
       replyTo: mailOpts.replyTo || undefined,
       cc: mailOpts.cc || undefined,
       subject: mailOpts.subject,
-      text: mailOpts.body || undefined,
+      text: mailOpts.body || (mailOpts.html ? htmlToPlainText(mailOpts.html) : undefined) || undefined,
       html: mailOpts.html || undefined,
+      headers: mailOpts.headers,
       dkim: mailOpts.dkim ?? this.opt.dkim,
       priority: mailOpts.priority,
       attachments: mailOpts.attachments,
@@ -222,13 +224,23 @@ export class ZMailService {
   public async sendAdvanced(mailOpts: MailOptionsText|MailOptionsHtml|ZMailSendOptTemplate): Promise<any> {
     const opts = mailOpts as ZMailSendOptAll
     const hashToUnsubscribe = await this.blacklistOrm.genEmailUnsubscribeHash({ email: mailOpts.recipient })
+    const unsubscribeUrl = /^[^\s<>@,;]+@[^\s<>@,;]+$/.test(mailOpts.recipient) ? this.opt.unsubscribeUrl?.(mailOpts.recipient, hashToUnsubscribe) : undefined
+    if (unsubscribeUrl) {
+      opts.headers = { 'List-Unsubscribe': `<${unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', ...opts.headers }
+    }
     if (opts.template !== undefined) {
       opts.html = await this.fetchTemplate(opts.template)
     }
     if (opts.inject !== undefined) {
       const key = opts.html !== undefined ? 'html' : 'body'
+      const content = String(opts.inject.content ?? '')
       const baseInject = Object.assign({ email: mailOpts.recipient, hashToUnsubscribe }, this.opt.baseInject ?? {})
-      opts[key] = await this.inject(opts[key], Object.assign(baseInject, opts.inject))
+      // `:preheader` is the hidden inbox preview text; it is derived from the content unless given.
+      const inject = Object.assign(baseInject, { preheader: escapeHtmlText(previewText(content)) }, opts.inject)
+      if (key === 'html' && !opts.body) {
+        opts.body = [String(opts.inject.title ?? ''), htmlToPlainText(content), unsubscribeUrl ? `Uitschrijven: ${unsubscribeUrl}` : ''].map(part => part.trim()).filter(Boolean).join('\n\n')
+      }
+      opts[key] = await this.inject(opts[key], inject)
     }
     return await this.send(opts)
   }
@@ -252,7 +264,7 @@ export class ZMailService {
     sortedKeys.forEach(variableName => {
       const key = `:${variableName}`
       while (body.indexOf(key) !== -1) {
-        body = body.replace(key, inject![variableName].toString())
+        body = body.replace(key, () => inject![variableName].toString())
       }
     })
     return body

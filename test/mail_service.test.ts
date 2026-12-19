@@ -110,3 +110,42 @@ test('uses implicit TLS on 465 and smtp.auth when secure is set', async () => {
   await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!' })
   expect((nodemailer.createTransport as jest.Mock).mock.calls[0][0]).toEqual({ host: 'smtp.example.test', port: 465, secure: true, auth: { user: 'b@example.test', pass: 'y' } })
 })
+
+test('derives a plain-text alternative from html mails', async () => {
+  await createMailer().send({ recipient: 'recipient@example.test', subject: 'Unit Test', html: '<style>p{}</style><p>Hallo&nbsp;wereld</p><a href="https://example.test/x">Klik hier</a>' })
+  expect(sendMail.mock.calls[0][0].text).toBe('Hallo wereld\nKlik hier (https://example.test/x)')
+})
+
+test('keeps an explicit text body over the html-derived text', async () => {
+  await createMailer().send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Eigen tekst', html: '<p>Andere tekst</p>' } as any)
+  expect(sendMail.mock.calls[0][0].text).toBe('Eigen tekst')
+})
+
+test('sendAdvanced injects a preheader, a text part and List-Unsubscribe headers', async () => {
+  const mailer = new ZMailService({
+    mailSender: 'info@example.test',
+    auth: { user: 'sender@example.test', pass: 'synthetic-password' },
+    sqlService: { exec, query } as any,
+    unsubscribeUrl: (email, hash) => `https://example.test/unsubscribe/${encodeURIComponent(email)}/${hash}`,
+  })
+  ;(mailer as any).blacklistOrm.genEmailUnsubscribeHash = jest.fn().mockResolvedValue('abc')
+  ;(mailer as any).fetchTemplate = jest.fn().mockResolvedValue('<div>:preheader</div><h1>:title</h1><p>:content</p>')
+  await mailer.sendAdvanced({ recipient: 'recipient@example.test', subject: 'Unit Test', template: 'x.html', inject: { title: 'Titel', content: '<br>Beste Jan,<br><br>Tot $& ziens' } })
+  const sent = sendMail.mock.calls[0][0]
+  expect(sent.html).toBe('<div>Beste Jan, Tot $&amp; ziens</div><h1>Titel</h1><p><br>Beste Jan,<br><br>Tot $& ziens</p>')
+  expect(sent.text).toBe('Titel\n\nBeste Jan,\n\nTot $& ziens\n\nUitschrijven: https://example.test/unsubscribe/recipient%40example.test/abc')
+  expect(sent.headers).toEqual({ 'List-Unsubscribe': '<https://example.test/unsubscribe/recipient%40example.test/abc>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' })
+})
+
+test('sendAdvanced skips List-Unsubscribe for a recipient with a display name', async () => {
+  const mailer = new ZMailService({
+    mailSender: 'info@example.test',
+    auth: { user: 'sender@example.test', pass: 'synthetic-password' },
+    sqlService: { exec, query } as any,
+    unsubscribeUrl: () => 'https://example.test/unsubscribe',
+  })
+  ;(mailer as any).blacklistOrm.genEmailUnsubscribeHash = jest.fn().mockResolvedValue('abc')
+  ;(mailer as any).fetchTemplate = jest.fn().mockResolvedValue('<p>:content</p>')
+  await mailer.sendAdvanced({ recipient: 'Bedrijf <recipient@example.test>', subject: 'Unit Test', template: 'x.html', inject: { title: 'T', content: 'Hallo' } })
+  expect(sendMail.mock.calls[0][0].headers).toBeUndefined()
+})

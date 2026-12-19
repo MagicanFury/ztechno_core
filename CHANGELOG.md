@@ -8,7 +8,13 @@
 - `ZMailService.ensureLogTable()` creates the table and `ZMailService.listLog()` returns a filtered, paginated page. `ZMailLogOrm` and the `ZMailLog*` types are exported.
 - `InvoiceService.sendInvoiceEmail` tags its mails with the invoice id.
 - Optional `smtp` (`host`, `port`, `secure`, `auth`) on `ZMailService` sends mail through an own SMTP server instead of Gmail. Without it the behaviour is unchanged. `MailSmtpOptions` is exported.
+- Mails without a `body` now get a text/plain alternative derived from the HTML. `sendAdvanced` builds it from `inject.title` and `inject.content`.
+- `sendAdvanced` injects `:preheader` (plain, escaped, max 150 characters, derived from `inject.content` unless given) for the hidden inbox preview text of a template.
+- Optional `unsubscribeUrl(email, hash)` on `ZMailService` makes `sendAdvanced` add `List-Unsubscribe` and `List-Unsubscribe-Post` (one-click) headers and an unsubscribe line in the text part. Not applied when the recipient has a display name. Mail options accept custom `headers`.
 - Delivery means accepted by the SMTP server; later bounces are not tracked.
+
+### Fixed
+- `sendAdvanced` no longer misreads `$` sequences (such as `$&`) in injected values.
 
 ---
 
