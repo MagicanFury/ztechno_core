@@ -27,6 +27,9 @@ export type ZInvoiceItemType = 'service' | 'subsidy'
 
 export type ZInvoiceStatus = 'draft'|'pending'|'paid'|'failed'|'canceled'|'expired'|'refunded'
 
+/** A credit note lives in the invoice table with negative amounts and points to the invoice it credits. */
+export type ZInvoiceDocumentType = 'invoice'|'credit_note'
+
 export type ZInvoiceItem = {
   id?: number
   invoice_id: number
@@ -62,7 +65,20 @@ export type CreateInvoiceOverrides = {
   issuePayToken?: boolean
   mollie_payment_id?: string|null
   checkout_url?: string|null
+  document_type?: ZInvoiceDocumentType
+  credited_invoice_id?: number|null
 }
+
+/** Items use positive quantities and prices; the service negates them. Defaults to all service lines of the original. */
+export type CreateCreditNoteInput = {
+  items?: (Pick<ZInvoiceItem, 'description'|'quantity'|'unit_price'|'vat_rate'> & { sort_order?: number })[]
+  description?: string
+  /** Reason for the credit note, shown on the document. */
+  note?: string|null
+}
+
+/** Records that the credited amount has been refunded to the customer outside Mollie. */
+export type SettleCreditNoteInput = Omit<MarkInvoicePaidInput, 'sendReceipt'>
 
 /** Customer details printed on an invoice, frozen when the invoice is first sent so later customer edits don't alter it. */
 export type ZInvoiceCustomerSnapshot = Pick<ZCustomer, 'name'|'company'|'btw_nummer'|'address_line1'|'address_line2'|'postal_code'|'city'|'country'>
@@ -92,6 +108,10 @@ export type ZInvoice = {
   checkout_url?: string|null
   times_sent?: number
   archived_at?: string|null
+  /** Defaults to `'invoice'`. Credit notes have negative `amount_due`. */
+  document_type?: ZInvoiceDocumentType
+  /** For credit notes: the invoice being credited. */
+  credited_invoice_id?: number|null
   /** Set once the invoice is sent (or no longer a draft); `null` means the live customer is used. */
   customer_snapshot?: ZInvoiceCustomerSnapshot|string|null
   metadata?: any

@@ -19,9 +19,9 @@ export class InvoicesOrm extends ZOrm {
   public async create(invoice: Omit<ZInvoice, 'id'|'created_at'|'updated_at'>) {
     const res = await this.sqlService.query(/*SQL*/`
       INSERT INTO \`${this.alias}\`
-        (invoice_number, customer_id, subscription_id, subscription_period_start, subscription_period_end, mollie_customer_id, mollie_payment_id, pay_token_hash, pay_token_expires_at, pay_token_finalized_at, status, amount_due, amount_paid, currency, description, payment_terms, due_date, hide_product_price, issued_at, paid_at, checkout_url, times_sent, metadata)
+        (invoice_number, customer_id, subscription_id, subscription_period_start, subscription_period_end, mollie_customer_id, mollie_payment_id, pay_token_hash, pay_token_expires_at, pay_token_finalized_at, status, amount_due, amount_paid, currency, description, payment_terms, due_date, hide_product_price, issued_at, paid_at, checkout_url, times_sent, document_type, credited_invoice_id, metadata)
       VALUES
-        (:invoice_number, :customer_id, :subscription_id, :subscription_period_start, :subscription_period_end, :mollie_customer_id, :mollie_payment_id, :pay_token_hash, :pay_token_expires_at, :pay_token_finalized_at, :status, :amount_due, :amount_paid, :currency, :description, :payment_terms, :due_date, :hide_product_price, :issued_at, :paid_at, :checkout_url, :times_sent, :metadata)
+        (:invoice_number, :customer_id, :subscription_id, :subscription_period_start, :subscription_period_end, :mollie_customer_id, :mollie_payment_id, :pay_token_hash, :pay_token_expires_at, :pay_token_finalized_at, :status, :amount_due, :amount_paid, :currency, :description, :payment_terms, :due_date, :hide_product_price, :issued_at, :paid_at, :checkout_url, :times_sent, :document_type, :credited_invoice_id, :metadata)
       ON DUPLICATE KEY UPDATE
         subscription_id=VALUES(subscription_id),
         subscription_period_start=VALUES(subscription_period_start),
@@ -45,8 +45,31 @@ export class InvoicesOrm extends ZOrm {
         times_sent=VALUES(times_sent),
         metadata=VALUES(metadata),
         updated_at=NOW()
-      `, { ...invoice, hide_product_price: invoice.hide_product_price ? 1 : 0, times_sent: invoice.times_sent ?? 0 })
+      `, {
+        ...invoice,
+        hide_product_price: invoice.hide_product_price ? 1 : 0,
+        times_sent: invoice.times_sent ?? 0,
+        document_type: invoice.document_type ?? 'invoice',
+        credited_invoice_id: invoice.credited_invoice_id ?? null,
+      })
     return res
+  }
+
+  /** Credit notes issued against an invoice, oldest first. */
+  public async findCreditNotesFor(invoiceId: number) {
+    return await this.sqlService.exec<ZInvoice>({
+      query: `SELECT * FROM \`${this.alias}\` WHERE credited_invoice_id=:invoiceId AND document_type='credit_note' ORDER BY id ASC`,
+      params: { invoiceId }
+    })
+  }
+
+  /** Sum of the (positive) credited amounts of all non-archived credit notes against an invoice. */
+  public async sumCreditedAmount(invoiceId: number): Promise<number> {
+    const res = await this.sqlService.exec<{ total: string | number | null }>({
+      query: `SELECT COALESCE(SUM(-amount_due), 0) AS total FROM \`${this.alias}\` WHERE credited_invoice_id=:invoiceId AND document_type='credit_note' AND archived_at IS NULL`,
+      params: { invoiceId }
+    })
+    return Number(res[0]?.total ?? 0)
   }
 
   public async findById(id: number) {
@@ -284,6 +307,8 @@ export class InvoicesOrm extends ZOrm {
         times_sent INT NOT NULL DEFAULT 0,
         archived_at DATETIME NULL,
         customer_snapshot JSON NULL,
+        document_type ENUM('invoice','credit_note') NOT NULL DEFAULT 'invoice',
+        credited_invoice_id BIGINT UNSIGNED NULL,
         metadata JSON NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -292,7 +317,8 @@ export class InvoicesOrm extends ZOrm {
         KEY idx_invoices_customer (customer_id),
         KEY idx_invoices_subscription (subscription_id),
         KEY idx_invoices_status (status),
-        KEY idx_invoices_due (due_date)
+        KEY idx_invoices_due (due_date),
+        KEY idx_invoices_credited (credited_invoice_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
     `)
   }

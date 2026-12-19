@@ -8,6 +8,8 @@ export type InvoicePdfRenderInput = {
   invoice: ZInvoice
   items: ZInvoiceItem[]
   customer: ZCustomer
+  /** For credit notes: the invoice that is being credited. */
+  creditedInvoice?: ZInvoice | null
 }
 
 /** Anything that can turn an invoice bundle into a PDF. Pass one to `InvoiceService` as `pdfRenderer` to replace the default layout. */
@@ -139,7 +141,7 @@ export class InvoicePdfRenderer {
 
     const headerBaseY = Math.max(customerY, supplierY) + 10
     this.doc.fontSize(14).font('Helvetica-Bold')
-    this.writeAbsoluteText(`Factuur ${invoice.invoice_number}`, this.leftMargin, headerBaseY)
+    this.writeAbsoluteText(`${invoice.document_type === 'credit_note' ? 'Creditnota' : 'Factuur'} ${invoice.invoice_number}`, this.leftMargin, headerBaseY)
 
     const issuedDate = invoice.issued_at
       ? new Date(invoice.issued_at).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -325,6 +327,8 @@ export class InvoicePdfRenderer {
   }
 
   private renderPaymentDetails(invoice: ZInvoice, x: number, y: number, opts: TextOptions) {
+    // A credit note is refunded to the customer; there is nothing to pay.
+    if (invoice.document_type === 'credit_note') return y
     if (!this.opt.paymentDetailsInHeader) {
       this.doc.fontSize(10).font('Helvetica-Bold')
       this.doc.text('Betalingsgegevens:', x, y, opts)
@@ -349,6 +353,7 @@ export class InvoicePdfRenderer {
   }
 
   private measureFooterRight(invoice: ZInvoice) {
+    if (invoice.document_type === 'credit_note') return 0
     this.doc.fontSize(10).font('Helvetica-Bold')
     let height = Math.max(this.measureText('Betalingsgegevens:', { width: 220 }), 14)
     this.doc.font('Helvetica')

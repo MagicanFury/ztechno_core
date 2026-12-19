@@ -15,7 +15,7 @@ import { ZMailService } from "../../core/mail_service"
 import { MollieService } from "./mollie_service"
 import { ZSQLService } from "../../core/sql_service"
 import { parseSubscriptionInterval, addSubscriptionInterval, formatDateOnly } from "../util/subscription_utils"
-import { ZInvoice, CreateInvoiceInput, ZInvoiceItem, ZInvoicePayment, CreateInvoiceOverrides, ZInvoiceStatus, ZIssuedPayToken, ZPayResolveResult, ZSubscription, ZInvoiceItemTemplate, MarkInvoicePaidInput, UnmarkInvoicePaidInput, ZCustomer, ZInvoiceCustomerSnapshot } from "../types/mollie_types"
+import { ZInvoice, CreateInvoiceInput, ZInvoiceItem, ZInvoicePayment, CreateInvoiceOverrides, ZInvoiceStatus, ZIssuedPayToken, ZPayResolveResult, ZSubscription, ZInvoiceItemTemplate, MarkInvoicePaidInput, UnmarkInvoicePaidInput, ZCustomer, ZInvoiceCustomerSnapshot, CreateCreditNoteInput, SettleCreditNoteInput } from "../types/mollie_types"
 import { formatDatetime, toDatetime, toDatetimeFromDateOnly } from "../../core/orm/orm"
 
 export class InvoiceService {
@@ -73,6 +73,31 @@ export class InvoiceService {
     await this.ensureSentCountSchema()
     await this.ensureArchivedAtSchema()
     await this.ensureCustomerSnapshotSchema()
+    await this.ensureCreditNoteSchema()
+  }
+
+  private async ensureCreditNoteSchema() {
+    const table = this.invoicesOrm.alias
+    const ensureColumn = async (column: string, sqlType: string) => {
+      const rows = await this.opt.sqlService.exec<any>({
+        query: `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=:schema AND TABLE_NAME=:tableName AND COLUMN_NAME=:columnName LIMIT 1`,
+        params: { schema: this.opt.sqlService.database, tableName: table, columnName: column }
+      })
+      if (!rows?.[0]) {
+        await this.opt.sqlService.query(`ALTER TABLE \`${table}\` ADD COLUMN ${column} ${sqlType}`)
+      }
+    }
+
+    await ensureColumn('document_type', "ENUM('invoice','credit_note') NOT NULL DEFAULT 'invoice'")
+    await ensureColumn('credited_invoice_id', 'BIGINT UNSIGNED NULL')
+
+    const indexRows = await this.opt.sqlService.exec<any>({
+      query: `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=:schema AND TABLE_NAME=:tableName AND INDEX_NAME='idx_invoices_credited' LIMIT 1`,
+      params: { schema: this.opt.sqlService.database, tableName: table }
+    })
+    if (!indexRows?.[0]) {
+      await this.opt.sqlService.query(`ALTER TABLE \`${table}\` ADD KEY idx_invoices_credited (credited_invoice_id)`)
+    }
   }
 
   private async ensureCustomerSnapshotSchema() {
@@ -392,7 +417,8 @@ export class InvoiceService {
     }
     // Only the printed billing details come from the snapshot; contact details (e-mail, phone) and ids stay live.
     const customer: ZCustomer = snapshot ? { ...liveCustomer, ...snapshot } : liveCustomer
-    return { invoice, items, customer, liveCustomer }
+    const creditedInvoice = invoice.credited_invoice_id ? await this.invoicesOrm.findById(invoice.credited_invoice_id) : undefined
+    return { invoice, items, customer, liveCustomer, creditedInvoice }
   }
 
   private static parseCustomerSnapshot(raw: ZInvoice['customer_snapshot']): ZInvoiceCustomerSnapshot | undefined {
@@ -483,6 +509,9 @@ export class InvoiceService {
     invoice: ZInvoice,
     opt?: { sequenceType?: 'oneoff'|'first'|'recurring', mandateId?: string|null, metadata?: Record<string, any> }
   ) {
+    if (invoice.document_type === 'credit_note') {
+      throw new Error(`Credit note ${invoice.invoice_number} cannot be paid`)
+    }
     const customer = await this.opt.customerService.findById(invoice.customer_id)
     if (!customer) {
       throw new Error(`Customer ${invoice.customer_id} not found`)
@@ -558,6 +587,9 @@ export class InvoiceService {
   }
 
   private async issueOrRotatePayToken(invoice: ZInvoice): Promise<ZIssuedPayToken> {
+    if (invoice.document_type === 'credit_note') {
+      throw new Error(`Credit note ${invoice.invoice_number} has no pay link`)
+    }
     if (this.isInvoiceFinalizedForPay(invoice)) {
       throw new Error(`Invoice ${invoice.invoice_number} is already finalized`)
     }
@@ -583,6 +615,9 @@ export class InvoiceService {
     const invoice = await this.invoicesOrm.findById(invoiceId)
     if (!invoice) {
       throw new Error(`Invoice ${invoiceId} not found`)
+    }
+    if (invoice.document_type === 'credit_note') {
+      throw new Error(`Credit note ${invoice.invoice_number} has no pay link`)
     }
     if (this.isInvoiceFinalizedForPay(invoice)) {
       return {
@@ -678,6 +713,7 @@ export class InvoiceService {
   ): Promise<ZInvoice> {
     const invoice = await this.invoicesOrm.findById(invoiceId)
     if (!invoice) throw new Error(`Invoice ${invoiceId} not found`)
+    if (invoice.document_type === 'credit_note') throw new Error(`Credit note ${invoice.invoice_number} cannot be edited; archive it and create a new one`)
     if (invoice.status !== 'draft') throw new Error(`Invoice ${invoice.invoice_number} cannot be edited (status: ${invoice.status})`)
     if (this.invoicesOrm.isArchived(invoice)) throw new Error(`Invoice ${invoice.invoice_number} cannot be edited (archived)`)
     if ((invoice.times_sent ?? 0) > 0) throw new Error(`Invoice ${invoice.invoice_number} cannot be edited (already sent ${invoice.times_sent} time(s))`)
@@ -779,6 +815,9 @@ export class InvoiceService {
     if (!invoice) {
       throw new Error(`Invoice ${invoiceId} not found`)
     }
+    if (invoice.document_type === 'credit_note') {
+      throw new Error(`Credit note ${invoice.invoice_number} cannot be marked as paid; settle it instead`)
+    }
     if (this.invoicesOrm.isArchived(invoice)) {
       throw new Error(`Invoice ${invoiceId} is archived and cannot be marked as paid`)
     }
@@ -870,6 +909,9 @@ export class InvoiceService {
     if (!invoice) {
       throw new Error(`Invoice ${invoiceId} not found`)
     }
+    if (invoice.document_type === 'credit_note') {
+      throw new Error(`Credit note ${invoice.invoice_number} cannot be unmarked`)
+    }
     if (this.invoicesOrm.isArchived(invoice)) {
       throw new Error(`Invoice ${invoiceId} is archived`)
     }
@@ -919,6 +961,10 @@ export class InvoiceService {
   // ==================== Duplicate ====================
 
   public async duplicateInvoice(sourceInvoiceId: number, customerId: number) {
+    const source = await this.invoicesOrm.findById(sourceInvoiceId)
+    if (source?.document_type === 'credit_note') {
+      throw new Error(`Credit note ${source.invoice_number} cannot be duplicated`)
+    }
     const items = await this.itemsOrm.findByInvoice(sourceInvoiceId)
     if (items.length === 0) {
       throw new Error(`Source invoice ${sourceInvoiceId} has no items to duplicate`)
@@ -932,6 +978,134 @@ export class InvoiceService {
       sort_order: it.sort_order,
     }))
     return await this.createInvoiceDraft({ customer_id: customerId, items: mappedItems })
+  }
+
+  // ==================== Credit Notes ====================
+
+  /** How much of an invoice can still be credited: its total minus all non-archived credit notes against it. */
+  public async getCreditableAmount(invoiceId: number): Promise<{ total: number, credited: number, remaining: number }> {
+    const invoice = await this.invoicesOrm.findById(invoiceId)
+    if (!invoice) throw new Error(`Invoice ${invoiceId} not found`)
+    const total = Number(invoice.amount_due)
+    const credited = await this.invoicesOrm.sumCreditedAmount(invoiceId)
+    const remaining = Math.max(0, Math.round(total * 100) - Math.round(credited * 100)) / 100
+    return { total, credited, remaining }
+  }
+
+  public async listCreditNotes(invoiceId: number): Promise<ZInvoice[]> {
+    return await this.invoicesOrm.findCreditNotesFor(invoiceId)
+  }
+
+  /**
+   * Creates a credit note (as draft) against an issued invoice. Quantities are stored negative so the credit note
+   * has a negative total. Without `items`, all service lines of the original are credited. Only service lines can
+   * be credited (subsidy lines never count towards the amount due), and the total can never exceed what is
+   * still creditable on the original. The original invoice keeps its status.
+   */
+  public async createCreditNote(originalInvoiceId: number, input: CreateCreditNoteInput = {}) {
+    const original = await this.invoicesOrm.findById(originalInvoiceId)
+    if (!original) throw new Error(`Invoice ${originalInvoiceId} not found`)
+    if (original.document_type === 'credit_note') throw new Error(`Credit note ${original.invoice_number} cannot be credited`)
+    if (this.invoicesOrm.isArchived(original)) throw new Error(`Invoice ${original.invoice_number} is archived and cannot be credited`)
+    if (original.status === 'draft') throw new Error(`Invoice ${original.invoice_number} is a draft; only issued invoices can be credited`)
+
+    const originalItems = (await this.itemsOrm.findByInvoice(originalInvoiceId)).filter(it => (it.item_type ?? 'service') === 'service')
+    const source: NonNullable<CreateCreditNoteInput['items']> = input.items ?? originalItems.map(it => ({
+      description: it.description,
+      quantity: Number(it.quantity),
+      unit_price: Number(it.unit_price),
+      vat_rate: Number(it.vat_rate),
+    }))
+    if (source.length === 0) throw new Error('A credit note needs at least one line')
+
+    const originalVatRates = new Set(originalItems.map(it => Number(it.vat_rate)))
+    for (const it of source) {
+      if (!String(it.description ?? '').trim()) throw new Error('Every credit note line needs a description')
+      if (!(Number(it.quantity) > 0)) throw new Error('Credit note quantities must be greater than zero')
+      if (!(Number(it.unit_price) >= 0)) throw new Error('Credit note unit prices cannot be negative')
+      if (input.items && !originalVatRates.has(Number(it.vat_rate))) {
+        throw new Error(`VAT rate ${it.vat_rate}% does not occur on invoice ${original.invoice_number}`)
+      }
+    }
+
+    const negated: CreateInvoiceInput['items'] = source.map((it, idx) => ({
+      description: String(it.description).trim(),
+      quantity: -Number(it.quantity),
+      unit_price: Number(it.unit_price),
+      vat_rate: Number(it.vat_rate),
+      item_type: 'service',
+      sort_order: it.sort_order ?? idx,
+    }))
+    const creditCents = -Math.round(this.calcTotals(negated).amount_due * 100)
+    if (creditCents <= 0) throw new Error('The credit note total must be greater than zero')
+    const { remaining } = await this.getCreditableAmount(originalInvoiceId)
+    if (creditCents > Math.round(remaining * 100)) {
+      throw new Error(`Credit exceeds what can still be credited on invoice ${original.invoice_number} (remaining: ${remaining.toFixed(2)})`)
+    }
+
+    const note = input.note?.trim() || null
+    const { invoice } = await this.createInvoiceFromItems({
+      customer_id: original.customer_id,
+      description: input.description?.trim() || `Creditnota bij factuur ${original.invoice_number}`,
+      currency: original.currency || 'EUR',
+      payment_terms: '',
+      hide_product_price: original.hide_product_price ?? true,
+      items: negated,
+      metadata: note ? { credit_note_reason: note } : null,
+    }, { issuePayToken: false, document_type: 'credit_note', credited_invoice_id: original.id! })
+
+    // The credit note prints the same customer details as the invoice it credits.
+    const snapshot = await this.freezeCustomerSnapshot(original.id!)
+    if (snapshot) await this.invoicesOrm.setCustomerSnapshotIfEmpty(invoice.id!, snapshot)
+
+    await this.invoiceStatusLogOrm.insert({
+      invoice_id: original.id!,
+      from_status: original.status,
+      to_status: original.status,
+      actor_type: 'admin',
+      note: `Credit note ${invoice.invoice_number} created`,
+    })
+
+    return { invoice, original, remaining: Math.round(remaining * 100 - creditCents) / 100 }
+  }
+
+  /**
+   * Records that the credit note amount has been refunded to the customer outside Mollie (bank transfer, cash, ...).
+   * Stores a manual payment with the (negative) credit amount and sets the credit note to `paid`.
+   */
+  public async settleCreditNote(creditNoteId: number, input: SettleCreditNoteInput): Promise<{ invoice: ZInvoice, payment: ZInvoicePayment }> {
+    const invoice = await this.invoicesOrm.findById(creditNoteId)
+    if (!invoice) throw new Error(`Invoice ${creditNoteId} not found`)
+    if (invoice.document_type !== 'credit_note') throw new Error(`Invoice ${invoice.invoice_number} is not a credit note`)
+    if (this.invoicesOrm.isArchived(invoice)) throw new Error(`Credit note ${invoice.invoice_number} is archived`)
+    if (invoice.status === 'paid') throw new Error(`Credit note ${invoice.invoice_number} is already settled`)
+    if (!input?.method) throw new Error('Refund method is required (cash | bank_transfer | other)')
+
+    const paidAt = input.paid_at ?? formatDatetime(new Date())
+    const reference = input.reference ?? null
+    const auditNote = input.note ?? `Credit note refunded (${input.method}${reference ? `: ${reference}` : ''})`
+
+    const payment = await this.paymentsOrm.insertManual({
+      invoice_id: invoice.id!,
+      mollie_payment_id: null,
+      status: 'paid',
+      method: null,
+      manual_method: input.method,
+      manual_reference: reference,
+      amount: Number(invoice.amount_due),
+      currency: invoice.currency || 'EUR',
+      paid_at: paidAt,
+    }, { actorType: 'admin', note: auditNote })
+
+    await this.invoicesOrm.updateStatus(invoice.id!, 'paid', Number(invoice.amount_due), paidAt, {
+      fromStatus: invoice.status,
+      actorType: 'admin',
+      note: auditNote,
+    })
+
+    const updated = await this.invoicesOrm.findById(invoice.id!)
+    if (!updated) throw new Error(`Credit note ${creditNoteId} not found after settlement`)
+    return { invoice: updated, payment }
   }
 
   // ==================== Item Templates ====================
@@ -1011,6 +1185,8 @@ export class InvoiceService {
       issued_at: issuedAt,
       paid_at: paidAt,
       checkout_url: overrides?.checkout_url ?? null,
+      document_type: overrides?.document_type ?? 'invoice',
+      credited_invoice_id: overrides?.credited_invoice_id ?? null,
       metadata: input.metadata ?? null,
     }
 
@@ -1230,34 +1406,43 @@ export class InvoiceService {
   }
 
   public async generateInvoicePdfBuffer(invoiceId: number): Promise<Buffer> {
-    const { invoice, items, customer } = await this.getInvoiceBundle(invoiceId)
+    const { invoice, items, customer, creditedInvoice } = await this.getInvoiceBundle(invoiceId)
     const renderer = this.opt.pdfRenderer ?? new InvoicePdfRenderer({
       siteConfig: this.opt.siteConfig,
       paymentDetailsInHeader: this.opt.paymentDetailsInHeader,
     })
-    return await renderer.render({ invoice, items, customer })
+    return await renderer.render({ invoice, items, customer, creditedInvoice })
   }
 
   public async sendInvoiceEmail(invoiceId: number, recipient?: string, opt?: { mode?: 'invoice'|'receipt', ccOwner?: boolean }) {
     // Sending makes the invoice final: freeze the customer details before the PDF is rendered.
     await this.freezeCustomerSnapshot(invoiceId)
-    const { invoice, liveCustomer } = await this.getInvoiceBundle(invoiceId)
+    const { invoice, liveCustomer, creditedInvoice } = await this.getInvoiceBundle(invoiceId)
     const customer = liveCustomer
+    const isCreditNote = invoice.document_type === 'credit_note'
     const mode = opt?.mode ?? 'invoice'
+    if (isCreditNote && mode === 'receipt') {
+      throw new Error(`Credit note ${invoice.invoice_number} has no payment receipt`)
+    }
     const isReceipt = mode === 'receipt'
-    const pay = isReceipt ? null : await this.ensurePayLink(invoiceId)
+    const pay = (isReceipt || isCreditNote) ? null : await this.ensurePayLink(invoiceId)
     const pdfBuffer = await this.generateInvoicePdfBuffer(invoiceId)
     const to = recipient ?? customer.email
 
     const cfg = this.opt.siteConfig
 
+    const documentLabel = isCreditNote ? 'Creditnota' : 'Factuur'
     const subject = isReceipt
       ? `Betalingsbevestiging ${invoice.invoice_number}`
-      : `Factuur ${invoice.invoice_number}`
+      : `${documentLabel} ${invoice.invoice_number}`
     const title = isReceipt
       ? `Betaling ontvangen ${invoice.invoice_number}`
-      : `Factuur ${invoice.invoice_number}`
-    const content = isReceipt
+      : `${documentLabel} ${invoice.invoice_number}`
+    const creditAmount = new Intl.NumberFormat('nl-NL', { style: 'currency', currency: invoice.currency || 'EUR' }).format(Math.abs(Number(invoice.amount_due)))
+    const creditedRef = creditedInvoice ? ` bij factuur ${creditedInvoice.invoice_number}` : ''
+    const content = isCreditNote
+      ? `<br>Beste ${customer.name},<br><br>In de bijlage vindt u creditnota ${invoice.invoice_number}${creditedRef}. Het bedrag van ${creditAmount} wordt aan u terugbetaald.<br><br>Dank u wel, ${cfg.company.companyShort}<br>`
+      : isReceipt
       ? `<br>Beste ${customer.name},<br><br>We hebben uw betaling ontvangen. De factuur vindt u in de bijlage.<br><br>Dank u wel, ${cfg.company.companyShort}<br>`
       : `<br>Beste ${customer.name},<br><br>U vindt uw factuur in de bijlage.<br><br><a href="${pay?.payUrl}" style="display:inline-block;padding:10px 16px;background:#0d6efd;color:#fff;text-decoration:none;border-radius:6px;">Betaal nu</a><br><br>Dank u wel, ${cfg.company.companyShort}<br>`
 
@@ -1270,7 +1455,7 @@ export class InvoiceService {
       cc,
       subject,
       template: 'template.html',
-      meta: { category: isReceipt ? 'receipt' : 'invoice', contextType: 'invoice', contextId: invoiceId },
+      meta: { category: isCreditNote ? 'credit_note' : isReceipt ? 'receipt' : 'invoice', contextType: 'invoice', contextId: invoiceId },
       inject: {
         title,
         content,
@@ -1279,7 +1464,7 @@ export class InvoiceService {
       },
       attachments: [
         {
-          filename: `factuur-${invoice.invoice_number}.pdf`,
+          filename: `${isCreditNote ? 'creditnota' : 'factuur'}-${invoice.invoice_number}.pdf`,
           content: pdfBuffer,
           contentType: 'application/pdf'
         }
@@ -1291,7 +1476,7 @@ export class InvoiceService {
     if (!isReceipt) {
       await this.invoicesOrm.updateStatusConditional(invoiceId, 'pending', 'draft', {
         actorType: 'system',
-        note: 'Status set to pending after invoice email sent',
+        note: isCreditNote ? 'Status set to pending after credit note email sent' : 'Status set to pending after invoice email sent',
       })
     }
 

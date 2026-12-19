@@ -3,6 +3,17 @@
 ## [Unreleased]
 
 ### Added
+- Credit notes. `mollie_invoices` gets `document_type` (`'invoice'` | `'credit_note'`, default `'invoice'`) and `credited_invoice_id` (added by `InvoiceService.autoInit`). A credit note is a normal invoice row in the same number sequence with negative line quantities (negative `amount_due`) that points to the invoice it credits.
+- `InvoiceService.createCreditNote(originalId, { items?, description?, note? })` creates a draft credit note for an issued, non-archived invoice. Without `items` all service lines are credited; subsidy lines are never credited, VAT rates must occur on the original, and the total can never exceed what is still creditable (`getCreditableAmount`, `listCreditNotes`). The original keeps its status. The credit note copies the customer snapshot of the original.
+- `InvoiceService.settleCreditNote(id, { method, paid_at?, reference?, note? })` records a manual refund (negative manual payment, status `paid`). Refunds through Mollie are not supported.
+- `sendInvoiceEmail` sends credit notes as "Creditnota ..." without pay button (log category `credit_note`, attachment `creditnota-<nr>.pdf`). `InvoicePdfRenderInput` gets an optional `creditedInvoice`; the default renderer titles it "Creditnota" and omits payment details.
+- Credit notes have no pay link: `ensurePayLink`, `createMolliePaymentForInvoice`, `markInvoicePaidManually`, `unmarkInvoicePaid`, `updateInvoice` and `duplicateInvoice` reject them. Custom renderers and consumers that list invoices should check `document_type`.
+
+---
+
+## [0.0.163] - 2026-12-19
+
+### Added
 - Invoices freeze the customer details they print (name, company, VAT number, address) in a new `mollie_invoices.customer_snapshot` column (added by `InvoiceService.autoInit`). The snapshot is taken when the invoice is first sent, or the first time a non-draft invoice without one is rendered, so later edits to the customer no longer change existing invoices; drafts keep following the live customer. E-mail, phone and ids stay live. `InvoiceService.freezeCustomerSnapshot` and the `ZInvoiceCustomerSnapshot` type are exported. Existing sent/paid invoices are frozen at their next render, with the customer details of that moment.
 
 ---
