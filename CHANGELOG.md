@@ -11,10 +11,12 @@
 - Mails without a `body` now get a text/plain alternative derived from the HTML. `sendAdvanced` builds it from `inject.title` and `inject.content`.
 - `sendAdvanced` injects `:preheader` (plain, escaped, max 150 characters, derived from `inject.content` unless given) for the hidden inbox preview text of a template.
 - Optional `unsubscribeUrl(email, hash)` on `ZMailService` makes `sendAdvanced` add `List-Unsubscribe` and `List-Unsubscribe-Post` (one-click) headers and an unsubscribe line in the text part. Not applied when the recipient has a display name. Mail options accept custom `headers`.
+- `ZMailService.renderAdvanced(opts, { dryRun })` returns the finished mail that `sendAdvanced` would send, without sending it. With `dryRun` no unsubscribe hash is stored. Useful for previews.
 - Delivery means accepted by the SMTP server; later bounces are not tracked.
 
 ### Fixed
 - `sendAdvanced` no longer misreads `$` sequences (such as `$&`) in injected values.
+- Placeholder injection is now a single pass: an injected value that itself contains a placeholder (e.g. `:content`) is left as is instead of being replaced again, which could loop forever.
 
 ---
 

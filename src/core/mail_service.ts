@@ -222,8 +222,19 @@ export class ZMailService {
    * ```
    */
   public async sendAdvanced(mailOpts: MailOptionsText|MailOptionsHtml|ZMailSendOptTemplate): Promise<any> {
+    return await this.send(await this.renderAdvanced(mailOpts))
+  }
+
+  /**
+   * Prepares an advanced mail (template loading, variable injection, plain-text part, unsubscribe header)
+   * without sending it. This is exactly what `sendAdvanced` sends, so it can be used for previews.
+   * @param mailOpts - Same options as `sendAdvanced`
+   * @param opt - With `dryRun` no unsubscribe hash is stored in the database; a placeholder hash is used instead
+   * @returns The finished mail options (`html`, `body` and `headers` included)
+   */
+  public async renderAdvanced(mailOpts: MailOptionsText|MailOptionsHtml|ZMailSendOptTemplate, opt?: { dryRun?: boolean }): Promise<ZMailSendOptAll> {
     const opts = mailOpts as ZMailSendOptAll
-    const hashToUnsubscribe = await this.blacklistOrm.genEmailUnsubscribeHash({ email: mailOpts.recipient })
+    const hashToUnsubscribe = opt?.dryRun ? 'preview' : await this.blacklistOrm.genEmailUnsubscribeHash({ email: mailOpts.recipient })
     const unsubscribeUrl = /^[^\s<>@,;]+@[^\s<>@,;]+$/.test(mailOpts.recipient) ? this.opt.unsubscribeUrl?.(mailOpts.recipient, hashToUnsubscribe) : undefined
     if (unsubscribeUrl) {
       opts.headers = { 'List-Unsubscribe': `<${unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', ...opts.headers }
@@ -242,7 +253,7 @@ export class ZMailService {
       }
       opts[key] = await this.inject(opts[key], inject)
     }
-    return await this.send(opts)
+    return opts
   }
 
   /**
@@ -260,13 +271,9 @@ export class ZMailService {
   private async inject(body: string, inject?: { [key: string]: string|number }): Promise<string> {
     // Sort variable names by length (longest first) to prevent partial matches
     const sortedKeys = Object.keys(inject ?? {}).sort((a, b) => b.length - a.length)
-    
-    sortedKeys.forEach(variableName => {
-      const key = `:${variableName}`
-      while (body.indexOf(key) !== -1) {
-        body = body.replace(key, () => inject![variableName].toString())
-      }
-    })
-    return body
+    if (!sortedKeys.length) return body
+    // One pass: injected values are never scanned again, so a value containing e.g. ":content" cannot loop or be replaced.
+    const pattern = new RegExp(`:(${sortedKeys.map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g')
+    return body.replace(pattern, (_match, name: string) => String(inject![name]))
   }
 }

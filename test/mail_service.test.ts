@@ -149,3 +149,28 @@ test('sendAdvanced skips List-Unsubscribe for a recipient with a display name', 
   await mailer.sendAdvanced({ recipient: 'Bedrijf <recipient@example.test>', subject: 'Unit Test', template: 'x.html', inject: { title: 'T', content: 'Hallo' } })
   expect(sendMail.mock.calls[0][0].headers).toBeUndefined()
 })
+
+test('renderAdvanced returns the finished mail without sending or storing a hash when dryRun is set', async () => {
+  const mailer = new ZMailService({
+    mailSender: 'info@example.test',
+    auth: { user: 'sender@example.test', pass: 'synthetic-password' },
+    sqlService: { exec, query } as any,
+    unsubscribeUrl: (email, hash) => `https://example.test/unsubscribe/${encodeURIComponent(email)}/${hash}`,
+  })
+  const genHash = jest.fn().mockResolvedValue('abc')
+  ;(mailer as any).blacklistOrm.genEmailUnsubscribeHash = genHash
+  ;(mailer as any).fetchTemplate = jest.fn().mockResolvedValue('<h1>:title</h1><p>:content</p>')
+  const rendered = await mailer.renderAdvanced({ recipient: 'recipient@example.test', subject: 'Unit Test', template: 'x.html', inject: { title: 'Titel', content: 'Hallo' } }, { dryRun: true })
+  expect(rendered.html).toBe('<h1>Titel</h1><p>Hallo</p>')
+  expect(rendered.body).toContain('Uitschrijven: https://example.test/unsubscribe/recipient%40example.test/preview')
+  expect(genHash).not.toHaveBeenCalled()
+  expect(sendMail).not.toHaveBeenCalled()
+})
+
+test('sendAdvanced does not re-scan injected values for placeholders', async () => {
+  const mailer = createMailer()
+  ;(mailer as any).blacklistOrm.genEmailUnsubscribeHash = jest.fn().mockResolvedValue('abc')
+  ;(mailer as any).fetchTemplate = jest.fn().mockResolvedValue('<h1>:title</h1><p>:content</p>')
+  await mailer.sendAdvanced({ recipient: 'recipient@example.test', subject: 'Unit Test', template: 'x.html', inject: { title: 'Titel :content', content: 'Gebruik :content en :title' } })
+  expect(sendMail.mock.calls[0][0].html).toBe('<h1>Titel :content</h1><p>Gebruik :content en :title</p>')
+})
