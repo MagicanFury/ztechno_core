@@ -237,6 +237,93 @@ export class ZUserService<TUser extends ZUserCore = ZUser, TUserCreate extends Z
     return rows as TUser[]
   }
 
+  /**
+   * Updates a user. Only `email`, `role`, `admin` and configured custom columns can be changed;
+   * `pass` and `session` have their own methods.
+   * The password hash is salted with the email, so changing the email requires a new password (`opt.pass`),
+   * otherwise the user could no longer log in. Setting a new password also rotates the session.
+   * @returns The new session when the session was rotated, otherwise undefined
+   * @throws Error when the user does not exist, a field is not updatable, or the email changes without a new password
+   */
+  public async update(
+    user_id: number,
+    patch: Partial<Pick<ZUserCore, 'email' | 'role' | 'admin'>> & { [customColumn: string]: any },
+    opt?: { pass?: string }
+  ): Promise<{ session?: string }> {
+    const user = await this.find({ user_id })
+    if (!user) throw new Error(`User ${user_id} not found`)
+
+    const allowed = ['email', 'role', 'admin', ...Object.keys(this.tableConfig.customColumns ?? {})]
+    const fields = Object.keys(patch).filter(key => patch[key] !== undefined)
+    const unknown = fields.filter(key => !allowed.includes(key))
+    if (unknown.length > 0) throw new Error(`Cannot update user field(s): ${unknown.join(', ')}`)
+
+    const email = fields.includes('email') ? patch.email : user.email
+    if (typeof email !== 'string' || email.trim() === '') throw new Error('Email is required')
+    const emailChanged = email !== user.email
+    if (emailChanged && !opt?.pass) throw new Error('A new password is required when changing the email')
+    if (opt?.pass !== undefined && opt.pass === '') throw new Error('Password is required')
+
+    const sets: string[] = fields.map(field => `\`${field}\`=?`)
+    const values: any[] = fields.map(field => patch[field])
+    let session: string | undefined
+    if (opt?.pass) {
+      session = this.genSession({ email, pass: opt.pass })
+      sets.push('`pass`=?', '`session`=?')
+      values.push(this.hashPass({ email, pass: opt.pass }), session)
+    }
+    if (sets.length === 0) return {}
+
+    await this.sqlService.query(`
+      UPDATE \`${this.tableName}\` SET ${sets.join(', ')} WHERE user_id=?
+    `, [...values, user_id])
+    return { session }
+  }
+
+  /**
+   * Sets a new password and rotates the session, so all existing logins and login links stop working.
+   * @returns The new session
+   * @throws Error when the user does not exist or the password is empty
+   */
+  public async setPassword(user_id: number, pass: string): Promise<{ session: string }> {
+    const user = await this.find({ user_id })
+    if (!user) throw new Error(`User ${user_id} not found`)
+    if (!pass) throw new Error('Password is required')
+
+    const session = this.genSession({ email: user.email, pass })
+    await this.sqlService.query(`
+      UPDATE \`${this.tableName}\` SET pass=?, session=? WHERE user_id=?
+    `, [this.hashPass({ email: user.email, pass }), session, user_id])
+    return { session }
+  }
+
+  /**
+   * Generates a new session for the user, invalidating all existing logins and login links.
+   * @returns The new session
+   * @throws Error when the user does not exist
+   */
+  public async rotateSession(user_id: number): Promise<{ session: string }> {
+    const user = await this.find({ user_id })
+    if (!user) throw new Error(`User ${user_id} not found`)
+
+    const session = this.genSession({ email: user.email, pass: '' })
+    await this.sqlService.query(`
+      UPDATE \`${this.tableName}\` SET session=? WHERE user_id=?
+    `, [session, user_id])
+    return { session }
+  }
+
+  /**
+   * Permanently deletes a user.
+   * @returns true when a user was deleted
+   */
+  public async delete(user_id: number): Promise<boolean> {
+    const res = await this.sqlService.query(`
+      DELETE FROM \`${this.tableName}\` WHERE user_id=?
+    `, [user_id])
+    return res.affectedRows > 0
+  }
+
   private genSession({ email }: ZUserCredentials) {
     const salt = this.salt
     const data = email + (Date.now() * Math.random())

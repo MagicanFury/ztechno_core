@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- `ZUserService.update(user_id, patch, { pass? })` updates `email`, `role`, `admin` and configured custom columns (other fields are rejected). The password hash is salted with the email, so an email change requires `opt.pass`; a new password also rotates the session. `ZUserService.setPassword(user_id, pass)`, `ZUserService.rotateSession(user_id)` (invalidates all logins and login links) and `ZUserService.delete(user_id)` are new. Existing methods are unchanged.
+
 ### Fixed
 - `InvoicesOrm.create` serializes object `metadata` to JSON. Creating a credit note with a reason failed with `Unknown column 'credit_note_reason'` because the object was expanded into `key = value` pairs.
 
