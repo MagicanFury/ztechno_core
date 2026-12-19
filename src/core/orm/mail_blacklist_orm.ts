@@ -13,13 +13,19 @@ export class ZMailBlacklistOrm extends ZOrm {
     this.hashSalt = opt.hashSalt ?? 'ZTECHNO'
   }
 
+  /** Whether `hash` has the shape produced by `ZCryptoService.hash` (`<iterations>$<hex>`). */
+  static isValidHash(hash?: string | null): boolean {
+    return typeof hash === 'string' && /^\d+\$[0-9a-f]{32,}$/.test(hash)
+  }
+
   async genEmailUnsubscribeHash({email}: { email: string }): Promise<string> {
-    const existingHash = await this.findOne({email})
-    if (existingHash !== undefined) {
-      return existingHash.hash!
+    const existing = await this.findOne({email})
+    if (existing !== undefined && ZMailBlacklistOrm.isValidHash(existing.hash)) {
+      return existing.hash!
     }
+    // No row yet, or a stored hash that is not one of ours (e.g. overwritten with garbage): (re)generate it and keep the blacklist state
     const hash = ZCryptoService.hash('sha512', `${this.hashSalt}-${email}`)
-    await this.create({ email, hash, is_blacklisted: 0 })
+    await this.upsert({ email, hash, is_blacklisted: existing?.is_blacklisted ?? 0 })
     return hash
   }
 

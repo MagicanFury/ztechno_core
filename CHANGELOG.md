@@ -5,6 +5,9 @@
 ### Added
 - Optional `smtp.accounts` (From address -> `{ user, pass }`) lets `ZMailService` log in with a different SMTP mailbox per sender address, for servers that only accept a sender matching the login. Other senders keep using `smtp.auth` or `auth`.
 
+### Fixed
+- `ZMailBlacklistOrm.genEmailUnsubscribeHash` regenerates a stored hash that is not in the `<iterations>$<hex>` format (e.g. overwritten with garbage), keeping `is_blacklisted`, instead of returning it forever. `ZMailBlacklistOrm.isValidHash` is exported with the class.
+
 ---
 
 ## [0.0.159 - 0.0.160] - 2026-12-19
