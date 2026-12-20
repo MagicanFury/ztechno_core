@@ -19,7 +19,9 @@ interface SingleDKIMKeyOptions extends OptionalOptions {
 export type MailResponse = SMTPTransport.SentMessageInfo
 /** Own SMTP server. Without it mails are relayed through Gmail with `auth`. `secure: true` is implicit TLS (usually port 465); otherwise STARTTLS is used. `auth` defaults to the service-level `auth`. `accounts` maps a lower-case From address to its own login, for servers that only accept a sender that matches the login. */
 export type MailSmtpOptions = { host: string, port?: number, secure?: boolean, auth?: { user: string; pass: string }, accounts?: { [fromEmail: string]: { user: string; pass: string } } }
-export type MailServiceOptions = {auth: { user: string; pass: string }, smtp?: MailSmtpOptions, unsubscribeUrl?: (email: string, hash: string) => string, mailSender: string, dkim?: SingleDKIMKeyOptions, sqlService: ZSQLService, hashSalt?: string, dirTemplate?: string, baseInject?: { logoSrc?: string, baseUrl?: string, title: string, content: string } }
+/** Overrides for the envelope of a mail. A missing key keeps the value of the caller; `null` removes `replyTo` / `cc`. */
+export type MailEnvelope = { from?: string, replyTo?: string | string[] | null, cc?: string | string[] | null }
+export type MailServiceOptions = {auth: { user: string; pass: string }, smtp?: MailSmtpOptions, resolveEnvelope?: (mail: MailOptions) => MailEnvelope | undefined, unsubscribeUrl?: (email: string, hash: string) => string, mailSender: string, dkim?: SingleDKIMKeyOptions, sqlService: ZSQLService, hashSalt?: string, dirTemplate?: string, baseInject?: { logoSrc?: string, baseUrl?: string, title: string, content: string } }
 /** Optional label stored with the mail log entry; never sent to the transport. */
 export type MailLogMeta = { category?: string, contextType?: string, contextId?: string | number }
 export type MailOptionsBase = {recipient: string, subject: string, from?: string, replyTo?: string | string[], cc?: string | string[], priority?: "high" | "normal" | "low", dkim?: SingleDKIMKeyOptions, attachments?: MailAttachment[], headers?: { [name: string]: string }, meta?: MailLogMeta}

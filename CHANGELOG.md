@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Optional `MailServiceOptions.resolveEnvelope(mail)` lets a consumer apply one central policy for `from`, `replyTo` and `cc` in `ZMailService.send`. It may return `{ from?, replyTo?, cc? }`: a missing key keeps the value of the caller, `null` removes `replyTo` / `cc`. The resolved values are used for the SMTP login (`smtp.accounts`) and the mail log. Without the option nothing changes. `MailEnvelope` is exported.
 - `ZUserService.update(user_id, patch, { pass? })` updates `email`, `role`, `admin` and configured custom columns (other fields are rejected). The password hash is salted with the email, so an email change requires `opt.pass`; a new password also rotates the session. `ZUserService.setPassword(user_id, pass)`, `ZUserService.rotateSession(user_id)` (invalidates all logins and login links) and `ZUserService.delete(user_id)` are new. Existing methods are unchanged.
 
 ### Fixed

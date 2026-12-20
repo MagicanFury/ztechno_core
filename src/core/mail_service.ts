@@ -122,6 +122,19 @@ export class ZMailService {
     return true
   }
 
+  /** Applies `resolveEnvelope` (when configured) so `from`, `replyTo` and `cc` follow one central policy. */
+  private applyEnvelope(mailOpts: MailOptions): MailOptions {
+    const envelope = this.opt.resolveEnvelope?.(mailOpts)
+    if (!envelope) return mailOpts
+    const next: MailOptions = { ...mailOpts }
+    if (envelope.from !== undefined) next.from = envelope.from
+    for (const key of ['replyTo', 'cc'] as const) {
+      if (envelope[key] === null) delete next[key]
+      else if (envelope[key] !== undefined) next[key] = envelope[key]
+    }
+    return next
+  }
+
   /**
    * Sends an email with text content
    * @param mailOpts - Mail options with text body
@@ -140,6 +153,7 @@ export class ZMailService {
    * @returns Promise that resolves to mail response or undefined if sending is not allowed
    */
   public async send(mailOpts: MailOptions): Promise<MailResponse|undefined> {
+    mailOpts = this.applyEnvelope(mailOpts)
     const allow = await this.allowSend(mailOpts)
     if (!allow) {
       await this.writeLog(mailOpts, { status: 'skipped_blacklisted' })

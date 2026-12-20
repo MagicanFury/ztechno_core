@@ -37,6 +37,37 @@ test('passes replyTo through to the transport', async () => {
   expect(sendMail.mock.calls[0][0].replyTo).toBe('reply@example.test')
 })
 
+function createMailerWithEnvelope(resolveEnvelope: (mail: any) => any) {
+  return new ZMailService({
+    mailSender: 'info@example.test',
+    auth: { user: 'sender@example.test', pass: 'synthetic-password' },
+    sqlService: { exec, query } as any,
+    resolveEnvelope,
+  })
+}
+
+test('resolveEnvelope overrides from, removes replyTo and replaces cc', async () => {
+  const mailer = createMailerWithEnvelope(() => ({ from: 'Co <factuur@example.test>', replyTo: null, cc: 'factuur@example.test' }))
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!', from: 'old@example.test', replyTo: 'reply@example.test', cc: 'offerte@example.test' })
+  expect(sendMail.mock.calls[0][0]).toMatchObject({ from: 'Co <factuur@example.test>', cc: 'factuur@example.test' })
+  expect(sendMail.mock.calls[0][0].replyTo).toBeUndefined()
+})
+
+test('resolveEnvelope keeps the values of the caller for missing keys', async () => {
+  const mailer = createMailerWithEnvelope(() => ({ from: 'new@example.test' }))
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!', replyTo: 'reply@example.test', cc: 'cc@example.test' })
+  expect(sendMail.mock.calls[0][0]).toMatchObject({ from: 'new@example.test', replyTo: 'reply@example.test', cc: 'cc@example.test' })
+})
+
+test('resolveEnvelope can adapt a mail by its category and logs the resolved sender', async () => {
+  const mailer = createMailerWithEnvelope((mail) => (mail.meta?.category === 'invoice' ? { from: 'factuur@example.test' } : undefined))
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!', meta: { category: 'invoice' } })
+  await mailer.send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!' })
+  expect(sendMail.mock.calls[0][0].from).toBe('factuur@example.test')
+  expect(sendMail.mock.calls[1][0].from).toBe('info@example.test')
+  expect(JSON.stringify(query.mock.calls)).toContain('factuur@example.test')
+})
+
 test('does not send to a blacklisted recipient', async () => {
   exec.mockResolvedValue([{ email: 'recipient@example.test', is_blacklisted: 1 }])
   const res = await createMailer().send({ recipient: 'recipient@example.test', subject: 'Unit Test', body: 'Hello!' })
